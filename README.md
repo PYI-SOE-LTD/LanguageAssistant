@@ -2,6 +2,8 @@
 
 > Real-time bidirectional voice translator — speak naturally, understand instantly.
 
+**Live app:** [voice.uzalike.com](https://voice.uzalike.com/)
+
 **LanguageAssistant** is a browser-based Progressive Web App (PWA) that translates live conversations between two people in real time. No download required. Works on any phone, tablet, or computer.
 
 Powered by **Microsoft Azure Speech Services** and **Azure OpenAI (gpt-4.1 + Whisper)**.
@@ -150,3 +152,10 @@ Arabic · Bengali · Bulgarian · Catalan · Chinese (Simplified & Traditional) 
 ## License
 
 MIT
+
+---
+
+## Contact
+
+**Email:** [admin@uzalike.com](mailto:admin@uzalike.com)
+**Website:** [voice.uzalike.com](https://voice.uzalike.com/)
