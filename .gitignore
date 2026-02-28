@@ -1,0 +1,23 @@
+# Build output
+bin/
+obj/
+
+# User-specific files
+*.user
+*.suo
+.vs/
+
+# Secrets — never commit real API keys
+appsettings.json
+wwwroot/appsettings.json
+
+# Local tool settings
+.claude/
+
+# Deployment profiles (machine-specific)
+Properties/PublishProfiles/
+Properties/ServiceDependencies/
+
+# OS
+.DS_Store
+Thumbs.db

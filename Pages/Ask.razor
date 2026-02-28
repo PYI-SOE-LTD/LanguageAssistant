@@ -1,0 +1,140 @@
+@page "/ask"
+@inject AzureOpenAIService OpenAI
+@inject IJSRuntime JS
+
+<PageTitle>Ask AI — Language Translator</PageTitle>
+
+<div class="ask-container">
+
+    <!-- Example prompts — shown only before first message -->
+    @if (!_messages.Any())
+    {
+        <div class="ask-intro">
+            <p class="ask-intro-title">Ask anything about the app</p>
+            <div class="ask-chips">
+                @foreach (var p in Examples)
+                {
+                    <button class="ask-chip" @onclick='() => Submit(p)'>@p</button>
+                }
+            </div>
+        </div>
+    }
+
+    <!-- Chat messages -->
+    <div class="ask-messages" id="ask-messages">
+        @foreach (var m in _messages)
+        {
+            <div class="ask-msg @(m.IsUser ? "ask-msg--user" : "ask-msg--bot")">
+                <div class="ask-bubble">@m.Text</div>
+            </div>
+        }
+        @if (_thinking)
+        {
+            <div class="ask-msg ask-msg--bot">
+                <div class="ask-bubble ask-bubble--thinking">
+                    <span></span><span></span><span></span>
+                </div>
+            </div>
+        }
+    </div>
+
+    <!-- Input -->
+    <div class="ask-input-row">
+        <textarea @bind="_input"
+                  @bind:event="oninput"
+                  @onkeydown="OnKeyDown"
+                  placeholder="Type your question…"
+                  rows="2"
+                  disabled="@_thinking"></textarea>
+        <button class="btn btn-primary ask-send"
+                @onclick='() => Submit()'
+                disabled="@(string.IsNullOrWhiteSpace(_input) || _thinking)">
+            Ask
+        </button>
+    </div>
+
+    @if (!string.IsNullOrEmpty(_error))
+    {
+        <div class="error-banner">
+            @_error
+            <button @onclick='() => _error = null'>&#x2715;</button>
+        </div>
+    }
+
+</div>
+
+@code {
+    private record Msg(string Text, bool IsUser);
+
+    private static readonly string[] Examples =
+    [
+        "How do I use this app?",
+        "How do I speak to Other One?",
+        "How do I listen to Other One?",
+        "Can I type instead of speaking?",
+        "How do I change my language?",
+        "How do I change Other One's language?",
+        "What languages are supported?",
+        "What is Whisper AI mode?",
+        "What's the difference between Whisper and Azure auto?",
+        "How do I switch to Male voice?",
+        "How do I install this on my phone?",
+        "Why is Other One's text in the wrong language?",
+        "What is the default language for Other One?",
+        "How do I get the best recognition accuracy?",
+    ];
+
+    private readonly List<Msg> _messages = [];
+    private string _input = "";
+    private bool _thinking;
+    private string? _error;
+
+    private async Task Submit(string? prompt = null)
+    {
+        var text = (prompt ?? _input).Trim();
+        if (string.IsNullOrWhiteSpace(text) || _thinking) return;
+
+        _input   = "";
+        _thinking = true;
+        _error    = null;
+        _messages.Add(new Msg(text, IsUser: true));
+        StateHasChanged();
+        await ScrollToBottom();
+
+        try
+        {
+            // Build history for multi-turn context
+            var history = _messages
+                .Select(m => (m.IsUser ? "user" : "assistant", m.Text));
+
+            var reply = await OpenAI.AskAsync(history);
+            _messages.Add(new Msg(reply, IsUser: false));
+        }
+        catch (Exception ex)
+        {
+            _error = $"Error: {ex.Message}";
+        }
+        finally
+        {
+            _thinking = false;
+            StateHasChanged();
+            await ScrollToBottom();
+        }
+    }
+
+    private async Task OnKeyDown(KeyboardEventArgs e)
+    {
+        // Ctrl+Enter or Cmd+Enter submits
+        if (e.Key == "Enter" && (e.CtrlKey || e.MetaKey))
+            await Submit();
+    }
+
+    private async Task ScrollToBottom()
+    {
+        try
+        {
+            await JS.InvokeVoidAsync("scrollToBottom", "ask-messages");
+        }
+        catch { /* JS not ready */ }
+    }
+}

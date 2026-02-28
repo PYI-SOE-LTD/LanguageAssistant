@@ -1,0 +1,35 @@
+@inherits LayoutComponentBase
+
+<div class="layout-wrapper">
+    <main class="layout-main">
+        @Body
+    </main>
+
+    <nav class="bottom-nav">
+        <NavLink href="" Match="NavLinkMatch.All" class="nav-tab">
+            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2"
+                 stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M3 7h10M10 4l4 3-4 3"/>
+                <path d="M17 13H7M10 10l-4 3 4 3"/>
+            </svg>
+            <span>Translator</span>
+        </NavLink>
+        <NavLink href="ask" class="nav-tab">
+            <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+                <path fill-rule="evenodd" clip-rule="evenodd"
+                      d="M18 10c0 4.418-3.582 8-8 8a7.96 7.96 0 01-4.031-1.088L2 18l1.104-3.879A7.96 7.96 0 012 10c0-4.418 3.582-8 8-8s8 3.582 8 8zm-8-3a1 1 0 100 2 1 1 0 000-2zm-1 4a1 1 0 012 0v2a1 1 0 01-2 0v-2z"/>
+            </svg>
+            <span>Ask AI</span>
+        </NavLink>
+        <NavLink href="image" class="nav-tab">
+            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor"
+                 stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="2" y="5" width="16" height="12" rx="2"/>
+                <circle cx="10" cy="11" r="3"/>
+                <path d="M7 5l1.5-2.5h3L13 5"/>
+                <circle cx="15.5" cy="7.5" r="1" fill="currentColor" stroke="none"/>
+            </svg>
+            <span>Image</span>
+        </NavLink>
+    </nav>
+</div>

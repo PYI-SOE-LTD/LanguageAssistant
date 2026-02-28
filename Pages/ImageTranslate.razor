@@ -1,0 +1,205 @@
+@page "/image"
+@inject AzureOpenAIService OpenAI
+@inject IJSRuntime JS
+@inject AppState State
+
+<PageTitle>Image Translate — Language Translator</PageTitle>
+
+<div class="imgt-container">
+
+    <!-- ── Image picker area ── -->
+    <div class="imgt-pick @(_previewUrl != null ? "imgt-pick--has-image" : "")"
+         @onclick="OpenPicker">
+
+        @if (_previewUrl != null)
+        {
+            <img src="@_previewUrl" class="imgt-preview" alt="Selected image" />
+            <button class="imgt-clear" title="Remove image"
+                    @onclick:stopPropagation="true"
+                    @onclick="ClearAll">&#x2715;</button>
+        }
+        else
+        {
+            <div class="imgt-placeholder">
+                <!-- Camera icon -->
+                <svg viewBox="0 0 48 48" fill="none" stroke="currentColor"
+                     stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <rect x="4" y="12" width="40" height="30" rx="4"/>
+                    <circle cx="24" cy="27" r="8"/>
+                    <path d="M16 12l3-6h10l3 6"/>
+                    <circle cx="38" cy="18" r="2" fill="currentColor" stroke="none"/>
+                </svg>
+                <p>Tap to take a photo or choose an image</p>
+                <span>Point at a sign, menu, or document in any language</span>
+            </div>
+        }
+    </div>
+
+    <!-- Hidden file input — triggered via JS clickElement() -->
+    <InputFile id="imgt-file-input"
+               OnChange="OnFileSelected"
+               accept="image/*"
+               style="display:none" />
+
+    <!-- ── Options row ── -->
+    <div class="imgt-options">
+        <label class="imgt-options-label">Translate to:</label>
+        <select @bind="_targetLocale" class="speaker-mode-select" disabled="@_busy">
+            @foreach (var lang in AppState.Languages
+                          .Where(l => l.HasFullSupport)
+                          .OrderBy(l => l.Name))
+            {
+                <option value="@lang.Locale">@lang.Name</option>
+            }
+        </select>
+    </div>
+
+    <!-- ── Action button ── -->
+    <button class="btn btn-primary imgt-go"
+            @onclick="RunTranslation"
+            disabled="@(_previewUrl == null || _busy)">
+        @if (_busy)
+        {
+            <span class="imgt-spinner"></span>
+            <span>Extracting &amp; Translating…</span>
+        }
+        else
+        {
+            <span>Extract &amp; Translate</span>
+        }
+    </button>
+
+    <!-- ── Results ── -->
+    @if (_result != null)
+    {
+        <div class="imgt-results">
+            @if (!string.IsNullOrWhiteSpace(_result.Detected))
+            {
+                <div class="imgt-detected">
+                    Detected language: <span class="lang-badge">@_result.Detected</span>
+                </div>
+            }
+
+            <div class="imgt-cards">
+                <div class="imgt-card imgt-card--original">
+                    <div class="imgt-card-label">Original text</div>
+                    <p class="imgt-card-text">@_result.Original</p>
+                </div>
+                <div class="imgt-card imgt-card--translated">
+                    <div class="imgt-card-label">
+                        Translation
+                        @if (TargetLanguage != null)
+                        {
+                            <span class="lang-badge" style="margin-left:.4rem">@TargetLanguage.Name</span>
+                        }
+                    </div>
+                    <p class="imgt-card-text">@_result.Translated</p>
+                </div>
+            </div>
+        </div>
+    }
+
+    <!-- ── Error ── -->
+    @if (!string.IsNullOrEmpty(_error))
+    {
+        <div class="error-banner">
+            @_error
+            <button @onclick='() => _error = null'>&#x2715;</button>
+        </div>
+    }
+
+</div>
+
+@code {
+    private string?  _previewUrl;
+    private string?  _base64;
+    private string?  _mime;
+    private string   _targetLocale = "";
+    private bool     _busy;
+    private string?  _error;
+    private AzureOpenAIService.ImageResult? _result;
+
+    private LanguageOption? TargetLanguage =>
+        AppState.Languages.FirstOrDefault(l => l.Locale == _targetLocale);
+
+    protected override void OnInitialized()
+        => _targetLocale = State.UserLanguage.Locale;
+
+    private async Task OpenPicker()
+        => await JS.InvokeVoidAsync("clickElement", "imgt-file-input");
+
+    private async Task OnFileSelected(InputFileChangeEventArgs e)
+    {
+        _error  = null;
+        _result = null;
+        var file = e.File;
+
+        if (file.Size > 20 * 1024 * 1024)
+        {
+            _error = "Image is too large (max 20 MB). Please choose a smaller photo.";
+            return;
+        }
+
+        try
+        {
+            // Read raw bytes
+            using var stream = file.OpenReadStream(maxAllowedSize: 20 * 1024 * 1024);
+            using var ms     = new MemoryStream();
+            await stream.CopyToAsync(ms);
+            var bytes = ms.ToArray();
+
+            // Build data URL for preview and for JS resize
+            _mime       = file.ContentType.StartsWith("image/") ? file.ContentType : "image/jpeg";
+            var rawData = Convert.ToBase64String(bytes);
+            _previewUrl = $"data:{_mime};base64,{rawData}";
+
+            // Resize client-side: max 1536 px, JPEG 0.88 — shrinks a 12MP shot from ~4 MB to ~300 KB
+            var resized = await JS.InvokeAsync<string>("resizeImageForApi", _previewUrl, 1536, 0.88);
+            var comma   = resized.IndexOf(',');
+            _base64     = comma >= 0 ? resized[(comma + 1)..] : rawData;
+            _mime       = "image/jpeg"; // Canvas always outputs JPEG
+            _previewUrl = resized;      // show the resized version in preview too
+        }
+        catch (Exception ex)
+        {
+            _error = $"Could not load image: {ex.Message}";
+        }
+    }
+
+    private async Task RunTranslation()
+    {
+        if (_base64 == null || _mime == null) return;
+
+        _busy   = true;
+        _error  = null;
+        _result = null;
+        StateHasChanged();
+
+        try
+        {
+            var targetName = TargetLanguage?.Name ?? _targetLocale;
+            _result = await OpenAI.TranslateImageAsync(_base64, _mime, targetName);
+
+            if (string.IsNullOrWhiteSpace(_result.Original) &&
+                string.IsNullOrWhiteSpace(_result.Translated))
+                _error = "No readable text was found in the image.";
+        }
+        catch (Exception ex)
+        {
+            _error = $"Translation failed: {ex.Message}";
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private void ClearAll()
+    {
+        _previewUrl = null;
+        _base64     = null;
+        _mime       = null;
+        _result     = null;
+        _error      = null;
+    }
+}

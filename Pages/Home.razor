@@ -1,0 +1,437 @@
+@page "/"
+@inject IJSRuntime JS
+@inject IConfiguration Config
+@inject AppState State
+@inject AzureOpenAIService OpenAI
+@implements IAsyncDisposable
+
+<PageTitle>Language Translator</PageTitle>
+
+<div class="app-container">
+
+    <!-- ── Header ── -->
+    <header class="app-header">
+        <h1>Real-Time Voice Translator</h1>
+    </header>
+
+    <!-- ── Panels ── -->
+    <div class="panels">
+
+        <!-- ── You (left) ── -->
+        <div class="panel user-panel">
+            <div class="panel-header">
+                <h2>You</h2>
+                <select value="@State.UserLanguage.Locale"
+                        @onchange="OnUserLanguageChanged"
+                        class="speaker-mode-select"
+                        disabled="@_isUserSpeaking">
+                    @foreach (var lang in AppState.Languages.Where(l => l.HasFullSupport).OrderBy(l => l.Name))
+                    {
+                        <option value="@lang.Locale">@lang.Name</option>
+                    }
+                </select>
+                <div class="gender-toggle">
+                    <button class="gender-btn @(_maleVoice ? "" : "active")"
+                            @onclick='() => _maleVoice = false'
+                            title="Female voice">&#9792; Female</button>
+                    <button class="gender-btn @(_maleVoice ? "active" : "")"
+                            @onclick='() => _maleVoice = true'
+                            title="Male voice">&#9794; Male</button>
+                </div>
+            </div>
+
+            <div class="transcript-box" id="reply-transcript">
+                @foreach (var r in _userReplies)
+                {
+                    <div class="transcript-entry reply">
+                        <p class="original">@r.OriginalText</p>
+                        @if (!string.IsNullOrWhiteSpace(r.TranslatedText))
+                        {
+                            <p class="translated">&#8594; @r.TranslatedText</p>
+                        }
+                    </div>
+                }
+                @if (!_userReplies.Any())
+                {
+                    <p class="placeholder">Type a message or press "Speak by Voice"…</p>
+                }
+            </div>
+
+            <!-- Text message -->
+            <div class="reply-input">
+                <textarea @bind="_textReply" @bind:event="oninput"
+                          placeholder="Type your message…"
+                          rows="3"
+                          disabled="@_isUserSpeaking">
+                </textarea>
+                <button class="btn btn-secondary"
+                        @onclick="SendTextReply"
+                        disabled="@(string.IsNullOrWhiteSpace(_textReply) || _isUserSpeaking || State.SpeakerALanguage == null)">
+                    Translate &amp; Speak
+                </button>
+            </div>
+
+            <!-- Voice -->
+            <div class="controls">
+                @if (!_isUserSpeaking)
+                {
+                    <button class="btn btn-primary"
+                            @onclick="StartVoiceReply"
+                            disabled="@(State.SpeakerALanguage == null || _isListening || _isSpeaking)">
+                        Speak by Voice
+                    </button>
+                }
+                else
+                {
+                    <button class="btn btn-danger" @onclick="StopVoiceReply">
+                        Stop Recording
+                    </button>
+                    <span class="indicator recording">Recording…</span>
+                }
+
+                @if (_isSpeaking)
+                {
+                    <span class="indicator speaking">Speaking…</span>
+                }
+            </div>
+        </div>
+
+        <!-- ── Other One (right) ── -->
+        <div class="panel speaker-panel">
+            <div class="panel-header">
+                <h2>Other One</h2>
+
+                <!-- Language / mode selector -->
+                <select value="@_speakerAMode"
+                        @onchange="OnSpeakerModeChanged"
+                        disabled="@_isListening"
+                        class="speaker-mode-select">
+                    <option value="@AppState.ModeWhisper">Auto — Whisper AI (99 langs)</option>
+                    <option value="@AppState.ModeAzureAuto">Auto — Azure fast (top 10)</option>
+                    <optgroup label="── Select language ──">
+                        @foreach (var lang in AppState.Languages.Where(l => l.HasSpeechRecognition).OrderBy(l => l.Name))
+                        {
+                            <option value="@lang.Locale">@lang.Name</option>
+                        }
+                    </optgroup>
+                </select>
+
+                @if (State.SpeakerALanguage != null)
+                {
+                    <span class="lang-badge">@State.SpeakerALanguage.Name</span>
+                }
+                else if (_isListening)
+                {
+                    <span class="lang-badge detecting">
+                        @(_speakerAMode == AppState.ModeWhisper ? "Listening…" : "Detecting…")
+                    </span>
+                }
+            </div>
+
+            <div class="transcript-box" id="speaker-transcript">
+                @if (_interimText != null)
+                {
+                    <p class="interim">@_interimText</p>
+                }
+                @foreach (var r in _transcripts)
+                {
+                    <div class="transcript-entry">
+                        <p class="original">
+                            @r.OriginalText
+                            @if (!string.IsNullOrWhiteSpace(r.DetectedLanguage))
+                            {
+                                <span class="detected-lang-tag">@r.DetectedLanguage</span>
+                            }
+                        </p>
+                        @if (!string.IsNullOrWhiteSpace(r.TranslatedText))
+                        {
+                            <p class="translated">&#8594; @r.TranslatedText</p>
+                        }
+                    </div>
+                }
+                @if (!_transcripts.Any() && !_isListening)
+                {
+                    <p class="placeholder">Press "Listen to Other One" to start…</p>
+                }
+                @if (_isListening && _speakerAMode == AppState.ModeWhisper && !_transcripts.Any())
+                {
+                    <p class="placeholder whisper-hint">
+                        Whisper processes audio every 5 seconds…
+                    </p>
+                }
+            </div>
+
+            <div class="controls">
+                @if (!_isListening)
+                {
+                    <button class="btn btn-primary" @onclick="StartListening" disabled="@_isBusy">
+                        Listen to Other One
+                    </button>
+                }
+                else
+                {
+                    <button class="btn btn-danger" @onclick="StopListening">
+                        Stop Listening
+                    </button>
+                    <span class="indicator @(_speakerAMode == AppState.ModeWhisper ? "whisper" : "listening")">
+                        @(_speakerAMode == AppState.ModeWhisper ? "Whisper AI…" : "Listening…")
+                    </span>
+                }
+            </div>
+
+            @if (_speakerAMode == AppState.ModeWhisper)
+            {
+                <p class="hint whisper-note">
+                    Whisper AI — processes 5-second audio chunks, supports 99 languages.
+                    Requires a <strong>whisper</strong> deployment in Azure OpenAI.
+                </p>
+            }
+        </div>
+    </div>
+
+    <!-- Error banner -->
+    @if (!string.IsNullOrEmpty(_error))
+    {
+        <div class="error-banner">
+            @_error
+            <button @onclick="() => _error = null">&#x2715;</button>
+        </div>
+    }
+
+</div>
+
+@code {
+    private SpeechService? _speech;
+
+    // Other One recognition mode: "whisper" | "azure-auto" | "<locale>"
+    private string _speakerAMode = "th-TH"; // default: Thai
+
+    private bool _isListening;
+    private bool _isUserSpeaking;
+    private bool _isSpeaking;
+    private bool _isBusy;
+    private bool _maleVoice = false; // false = female (default), true = male
+    private string? _error;
+    private string _textReply = "";
+    private string? _interimText;
+
+    private readonly List<TranscriptionResult> _transcripts = new();
+    private readonly List<TranscriptionResult> _userReplies = new();
+
+    protected override async Task OnInitializedAsync()
+    {
+        _speech = new SpeechService(JS);
+        _speech.OnRecognizing       += HandleRecognizing;
+        _speech.OnRecognized        += HandleRecognized;
+        _speech.OnWhisperTranscribed += HandleWhisperTranscribed;
+        _speech.OnUserReply         += HandleUserReply;
+        _speech.OnError             += HandleError;
+
+        await _speech.InitializeAsync(
+            Config["AzureSpeech:Key"]!,
+            Config["AzureSpeech:Region"]!);
+    }
+
+    // ── Listen ──────────────────────────────────────────────────────────────────
+
+    private async Task StartListening()
+    {
+        _isBusy = true;
+        _error  = null;
+        try
+        {
+            if (_speakerAMode == AppState.ModeWhisper)
+            {
+                await _speech!.StartWhisperListeningAsync(
+                    Config["AzureOpenAI:Endpoint"]    ?? "",
+                    Config["AzureOpenAI:Key"]          ?? "",
+                    Config["AzureOpenAI:WhisperDeploymentName"] ?? "whisper",
+                    Config["AzureOpenAI:ApiVersion"]   ?? "2024-10-21",
+                    State.UserLanguage);
+            }
+            else if (_speakerAMode == AppState.ModeAzureAuto)
+            {
+                await _speech!.StartListeningAsync(State.UserLanguage);
+            }
+            else
+            {
+                // Specific language selected
+                var lang = AppState.Languages.FirstOrDefault(l => l.Locale == _speakerAMode);
+                if (lang == null) { _error = "Unknown language selected."; return; }
+
+                // Set Speaker A's language immediately — no need to wait for detection
+                State.SpeakerALanguage = lang;
+                State.NotifyStateChanged();
+
+                await _speech!.StartListeningWithLanguageAsync(lang, State.UserLanguage);
+            }
+            _isListening = true;
+        }
+        catch (Exception ex) { _error = $"Failed to start: {ex.Message}"; }
+        finally { _isBusy = false; }
+    }
+
+    private async Task StopListening()
+    {
+        await _speech!.StopAllAsync();
+        _isListening = false;
+    }
+
+    // ── Voice reply ──────────────────────────────────────────────────────────────
+
+    private async Task StartVoiceReply()
+    {
+        if (State.SpeakerALanguage == null) return;
+        _error = null;
+        _isUserSpeaking = true;
+        await _speech!.StartUserReplyAsync(State.UserLanguage, State.SpeakerALanguage);
+    }
+
+    private async Task StopVoiceReply()
+    {
+        await _speech!.StopUserReplyAsync();
+        _isUserSpeaking = false;
+    }
+
+    // ── Text reply ───────────────────────────────────────────────────────────────
+
+    private async Task SendTextReply()
+    {
+        if (string.IsNullOrWhiteSpace(_textReply) || State.SpeakerALanguage == null) return;
+        var text = _textReply.Trim();
+        _textReply = "";
+        _error = null;
+        try
+        {
+            var translated = await OpenAI.TranslateAsync(text, State.UserLanguage.Name, State.SpeakerALanguage.Name);
+            _userReplies.Add(new TranscriptionResult { OriginalText = text, TranslatedText = translated });
+            _isSpeaking = true;
+            StateHasChanged();
+            await _speech!.SpeakAsync(translated, AppState.GetVoiceName(State.SpeakerALanguage, _maleVoice));
+        }
+        catch (Exception ex) { _error = $"Translation error: {ex.Message}"; }
+        finally { _isSpeaking = false; StateHasChanged(); }
+    }
+
+    // ── Callbacks ────────────────────────────────────────────────────────────────
+
+    private void HandleRecognizing(string original, string translated)
+    {
+        _interimText = original;
+        InvokeAsync(StateHasChanged);
+    }
+
+    private void HandleRecognized(string original, string translated, string detectedLocale)
+    {
+        _interimText = null;
+        if (string.IsNullOrWhiteSpace(original)) return;
+
+        _transcripts.Add(new TranscriptionResult
+        {
+            OriginalText     = original,
+            TranslatedText   = translated,
+            DetectedLanguage = detectedLocale
+        });
+
+        // Update Speaker A's language from detected locale (e.g. "fr-FR")
+        if (!string.IsNullOrEmpty(detectedLocale) && State.SpeakerALanguage == null)
+        {
+            var match = AppState.Languages.FirstOrDefault(l =>
+                l.Locale.StartsWith(detectedLocale.Split('-')[0], StringComparison.OrdinalIgnoreCase));
+            if (match != null) { State.SpeakerALanguage = match; State.NotifyStateChanged(); }
+        }
+
+        InvokeAsync(StateHasChanged);
+    }
+
+    private async void HandleWhisperTranscribed(string text, string isoCode)
+    {
+        // Map ISO 639-1 code → LanguageOption
+        var detectedLang = AppState.FindByWhisperCode(isoCode);
+
+        if (detectedLang != null && State.SpeakerALanguage == null)
+        {
+            State.SpeakerALanguage = detectedLang;
+            State.NotifyStateChanged();
+        }
+
+        // Translate with gpt-4.1
+        string translated = "";
+        try
+        {
+            var fromName = detectedLang?.Name ?? (string.IsNullOrEmpty(isoCode) ? "Unknown" : isoCode);
+            translated = await OpenAI.TranslateAsync(text, fromName, State.UserLanguage.Name);
+        }
+        catch (Exception ex) { _error = $"Translation error: {ex.Message}"; }
+
+        _transcripts.Add(new TranscriptionResult
+        {
+            OriginalText     = text,
+            TranslatedText   = translated,
+            DetectedLanguage = detectedLang?.Locale ?? isoCode
+        });
+
+        await InvokeAsync(StateHasChanged);
+    }
+
+    private async void HandleUserReply(string original, string translated)
+    {
+        _isUserSpeaking = false;
+        if (string.IsNullOrWhiteSpace(original)) return;
+
+        _userReplies.Add(new TranscriptionResult { OriginalText = original, TranslatedText = translated });
+
+        if (State.SpeakerALanguage != null && !string.IsNullOrWhiteSpace(translated))
+        {
+            _isSpeaking = true;
+            await InvokeAsync(StateHasChanged);
+            try   { await _speech!.SpeakAsync(translated, AppState.GetVoiceName(State.SpeakerALanguage, _maleVoice)); }
+            catch (Exception ex) { _error = $"TTS error: {ex.Message}"; }
+            finally { _isSpeaking = false; }
+        }
+
+        await InvokeAsync(StateHasChanged);
+    }
+
+    private void HandleError(string error)
+    {
+        _error = error;
+        _isListening = false;
+        _isUserSpeaking = false;
+        InvokeAsync(StateHasChanged);
+    }
+
+    private void OnUserLanguageChanged(ChangeEventArgs e)
+    {
+        var lang = AppState.Languages.FirstOrDefault(l => l.Locale == e.Value?.ToString());
+        if (lang != null) { State.UserLanguage = lang; State.NotifyStateChanged(); }
+    }
+
+    private void OnSpeakerModeChanged(ChangeEventArgs e)
+    {
+        _speakerAMode = e.Value?.ToString() ?? "th-TH";
+
+        if (_speakerAMode == AppState.ModeWhisper || _speakerAMode == AppState.ModeAzureAuto)
+        {
+            // Auto-detect modes — clear language until detection fires
+            State.SpeakerALanguage = null;
+        }
+        else
+        {
+            // Specific language — set immediately so "Speak by Voice" stays enabled
+            var lang = AppState.Languages.FirstOrDefault(l => l.Locale == _speakerAMode);
+            if (lang != null) { State.SpeakerALanguage = lang; State.NotifyStateChanged(); }
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_speech is null) return;
+        _speech.OnRecognizing        -= HandleRecognizing;
+        _speech.OnRecognized         -= HandleRecognized;
+        _speech.OnWhisperTranscribed -= HandleWhisperTranscribed;
+        _speech.OnUserReply          -= HandleUserReply;
+        _speech.OnError              -= HandleError;
+        await _speech.DisposeAsync();
+    }
+}
